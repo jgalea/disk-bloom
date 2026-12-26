@@ -28,4 +28,19 @@ final class VolumeInsightTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(insight.purgeableBytes, 0)
         XCTAssertEqual(insight.localSnapshots.filter { !$0.hasPrefix("com.apple.TimeMachine.") }.count, 0)
     }
+
+    func testCloneNoteOnlyWhenTheScanExceedsTheDisk() throws {
+        let insight = VolumeInsight(purgeableBytes: 0, localSnapshots: [], usedBytes: 1_000_000_000_000)
+        XCTAssertTrue(try XCTUnwrap(insight.cloneNote(scannedBytes: 1_200_000_000_000)).contains("200 GB"))
+        XCTAssertNil(insight.cloneNote(scannedBytes: 1_001_000_000_000))
+        XCTAssertNil(insight.cloneNote(scannedBytes: 900_000_000_000))
+        XCTAssertNil(VolumeInsight(purgeableBytes: 0, localSnapshots: []).cloneNote(scannedBytes: 1 << 50))
+    }
+
+    func testUsedBytesIsReadFromTheVolume() throws {
+        let values = try URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeTotalCapacityKey])
+        let used = VolumeInsight.measure().usedBytes
+        XCTAssertGreaterThan(used, 1 << 30)
+        XCTAssertLessThan(used, Int64(try XCTUnwrap(values.volumeTotalCapacity)))
+    }
 }

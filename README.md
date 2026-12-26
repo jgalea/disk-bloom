@@ -2,7 +2,7 @@
 
 # Disk Bloom
 
-[![Download](https://img.shields.io/badge/DOWNLOAD-v1.1.0-0A84FF?style=for-the-badge)](https://github.com/jgalea/disk-bloom/releases/latest)
+[![Download](https://img.shields.io/badge/DOWNLOAD-v1.2.0-0A84FF?style=for-the-badge)](https://github.com/jgalea/disk-bloom/releases/latest)
 [![License](https://img.shields.io/badge/LICENSE-MIT-5C9E31?style=for-the-badge)](LICENSE)
 [![Built by](https://img.shields.io/badge/BUILT%20BY-JEAN%20GALEA-8A2BE2?style=for-the-badge)](https://jeangalea.com)
 
@@ -24,11 +24,23 @@ The scanner counts what's actually on disk: hardlinked files count once (du sema
 
 A size chart can tell you a folder is 74 GB. It can't tell you what that folder is or what to do about it, and for tool-owned directories "select and trash" is usually the wrong answer. The Reclaim panel (⇧⌘R) adds three things the chart can't show on its own:
 
-Known owners. Xcode DerivedData, simulator runtimes, npm and Homebrew caches, `node_modules`, Docker and OrbStack disk images, and others are recognized by path. Each one says what owns it, whether it regenerates by itself or needs checking first, and the correct reclaim step. For a Docker or OrbStack image that step is a command, since the space is inside the image and deleting the file destroys the tool.
+Known owners. Xcode DerivedData, simulator runtimes, npm and Homebrew caches, `node_modules`, Docker and OrbStack disk images, and others are recognized by path. Each one says what owns it, whether it regenerates by itself or needs checking first, and the correct reclaim step. For a Docker or OrbStack image that step is a command, since the space is inside the image and deleting the file destroys the tool. Folders owned by the same tool are added up, so forty scattered `node_modules` show as one finding with their total and the largest places.
 
 Cold data. Every node carries its modification time, and a directory reports the newest one in its subtree, so a folder counts as untouched only when nothing inside it has been. Large things nothing has opened in months are listed separately from large things in daily use.
 
-Held space. Local Time Machine snapshots pin the blocks of deleted files, so free space often doesn't move by as much as you just deleted. The panel says how many snapshots are holding blocks and how much is purgeable.
+Held space. Local Time Machine snapshots pin the blocks of deleted files, so free space often doesn't move by as much as you just deleted. The panel says how many snapshots are holding blocks and how much is purgeable. On a whole-disk scan it also says how much of the listed total is cloned copies sharing the same blocks.
+
+## Command line
+
+`bloom-report` prints the same findings as text. It only reads.
+
+```
+cd Packages/BloomCore
+swift build -c release --product bloom-report
+.build/release/bloom-report ~/Projects
+```
+
+`--save <file>` keeps the scan so later runs can read it instead of scanning again, and `--top <n>` sets how many folders to list.
 
 ## Exclusions
 
@@ -62,4 +74,5 @@ Engine tests: `cd Packages/BloomCore && swift test`
 - `--snapshot <dir> --out <png>`: render a chart offscreen to PNG
 - `--uishot <png>`: capture the app window to PNG
 - `--autoinsights`: open the Reclaim panel after a scan, for screenshot testing
+- `--panelshot <png> --autoscan <dir>`: render the Reclaim panel offscreen to PNG
 - `--icon <png>`: render the app icon artwork

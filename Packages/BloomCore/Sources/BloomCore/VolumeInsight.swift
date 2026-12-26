@@ -14,11 +14,24 @@ public struct VolumeInsight: Sendable, Equatable {
 
     public var snapshotCount: Int { localSnapshots.count }
 
+    /// Bytes the volume really has in use, 0 when unknown.
+    public let usedBytes: Int64
+
+    /// APFS clones share blocks, but each copy is listed at full size, so a
+    /// whole-volume scan can add up to more than the disk holds. Deleting one
+    /// copy of a clone frees nothing until the last copy goes.
+    public func cloneNote(scannedBytes: Int64) -> String? {
+        let shared = scannedBytes - usedBytes
+        guard usedBytes > 0, shared > max(1 << 30, usedBytes / 50) else { return nil }
+        return "The files listed add up to \(formatted(shared)) more than the disk has in use, because cloned copies share space. Package caches and node_modules can free less than their listed size."
+    }
+
     public var holdsSpaceBack: Bool { snapshotCount > 0 || purgeableBytes > 0 }
 
-    public init(purgeableBytes: Int64, localSnapshots: [String]) {
+    public init(purgeableBytes: Int64, localSnapshots: [String], usedBytes: Int64 = 0) {
         self.purgeableBytes = purgeableBytes
         self.localSnapshots = localSnapshots
+        self.usedBytes = usedBytes
     }
 
     /// One sentence for the UI, or nil when nothing is being held back.
@@ -41,10 +54,19 @@ public struct VolumeInsight: Sendable, Equatable {
         return formatter.string(fromByteCount: bytes)
     }
 
+    private static let dataVolume = "/System/Volumes/Data"
+
+    /// Whether a scan root covers the volume, so totals can be compared.
+    public static func isWholeVolume(_ path: String) -> Bool {
+        path == "/" || path == dataVolume
+    }
+
     public static func measure(volume: URL = URL(fileURLWithPath: "/")) -> VolumeInsight {
         VolumeInsight(
             purgeableBytes: purgeable(volume: volume),
-            localSnapshots: snapshots(volume: volume)
+            localSnapshots: snapshots(volume: volume),
+            // "/" is the sealed system volume; the files live on Data.
+            usedBytes: used(volume: isWholeVolume(volume.path) ? URL(fileURLWithPath: dataVolume) : volume)
         )
     }
 
@@ -57,6 +79,17 @@ public struct VolumeInsight: Sendable, Equatable {
         // "Important usage" includes space macOS would purge to make room;
         // the difference over plain free space is what is currently held.
         return max(0, Int64(important) - Int64(free))
+    }
+
+    /// Space used by this volume alone; other volumes share the container's
+    /// free space, so total minus free would overstate it.
+    private static func used(volume: URL) -> Int64 {
+        var attributes = attrlist()
+        attributes.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        attributes.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_SPACEUSED)
+        var buffer = [UInt8](repeating: 0, count: 64)
+        guard getattrlist(volume.path, &attributes, &buffer, buffer.count, 0) == 0 else { return 0 }
+        return buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: Int64.self) }
     }
 
     private static func snapshots(volume: URL) -> [String] {

@@ -45,38 +45,60 @@ final class AdvisorTests: XCTestCase {
         XCTAssertEqual(brew.id, "homebrew.cache")
     }
 
-    func testAdviseReportsOutermostMatchOnlyLargestFirst() {
-        let tree = FileNode(
-            name: "root", isDirectory: true, size: 0,
-            children: [
-                FileNode(name: "node_modules", isDirectory: true, size: 0, children: [
-                    FileNode(name: "sub", isDirectory: true, size: 0, children: [
-                        FileNode(name: "node_modules", isDirectory: true, size: 0, children: [
-                            FileNode(name: "x.bin", isDirectory: false, size: 300 << 20)
-                        ])
-                    ])
-                ]),
-                FileNode(name: "__pycache__", isDirectory: true, size: 0, children: [
-                    FileNode(name: "y.pyc", isDirectory: false, size: 700 << 20)
-                ]),
-            ],
-            rootPath: "/tmp/project"
-        )
-
-        let found = Advisor.advise(tree: tree)
-        XCTAssertEqual(found.map(\.advice.id), ["python.pycache", "node.modules"])
-        // The nested node_modules is inside a match already reported.
-        XCTAssertEqual(found.filter { $0.advice.id == "node.modules" }.count, 1)
+    func testDataVolumeSpellingMatchesTheSameRules() throws {
+        let path = "/System/Volumes/Data" + home + "/Library/Developer/Xcode/DerivedData"
+        XCTAssertEqual(Advisor.advice(for: path)?.id, "xcode.deriveddata")
+        XCTAssertEqual(Exclusions.normalize("/System/Volumes/Data/tmp/foo"), "/tmp/foo")
     }
 
-    func testAdviseIgnoresSmallDirectories() {
-        let tree = FileNode(
-            name: "root", isDirectory: true, size: 0,
-            children: [FileNode(name: "node_modules", isDirectory: true, size: 0, children: [
-                FileNode(name: "tiny.bin", isDirectory: false, size: 1024)
-            ])],
-            rootPath: "/tmp/project"
-        )
-        XCTAssertTrue(Advisor.advise(tree: tree).isEmpty)
+    private func dir(_ name: String, _ children: [FileNode], root: String? = nil) -> FileNode {
+        FileNode(name: name, isDirectory: true, size: 0, children: children, rootPath: root)
+    }
+
+    private func file(_ megabytes: Int64) -> FileNode {
+        FileNode(name: "blob-\(megabytes)", isDirectory: false, size: megabytes << 20)
+    }
+
+    func testOutermostMatchOnlyLargestGroupFirst() {
+        let tree = dir("root", [
+            dir("node_modules", [dir("sub", [dir("node_modules", [file(300)])])]),
+            dir("__pycache__", [file(700)]),
+        ], root: "/tmp/project")
+
+        let groups = Advisor.groups(tree: tree)
+        XCTAssertEqual(groups.map(\.id), ["python.pycache", "node.modules"])
+        // The nested node_modules is inside a match already counted.
+        XCTAssertEqual(groups[1].items.count, 1)
+        XCTAssertEqual(groups[1].bytes, 300 << 20)
+    }
+
+    func testManySmallFoldersAddUpToOneGroup() throws {
+        let projects = (0..<5).map { dir("app\($0)", [dir("node_modules", [file(40)])]) }
+        let group = try XCTUnwrap(Advisor.groups(tree: dir("root", projects, root: "/tmp/work")).first)
+        XCTAssertEqual(group.id, "node.modules")
+        XCTAssertEqual(group.items.count, 5)
+        XCTAssertEqual(group.bytes, 200 << 20)
+    }
+
+    func testSmallGroupsAreLeftOut() {
+        let tree = dir("root", [dir("node_modules", [file(20)])], root: "/tmp/project")
+        XCTAssertTrue(Advisor.groups(tree: tree).isEmpty)
+        XCTAssertEqual(Advisor.groups(tree: tree, minimumBytes: 10 << 20).count, 1)
+    }
+
+    func testKnownToolInsideCachesIsSplitFromTheRest() throws {
+        let tree = dir("Data", [dir("Users", [dir((home as NSString).lastPathComponent, [
+            dir("Library", [dir("Caches", [
+                dir("Homebrew", [file(300)]), dir("com.example.app", [file(200)]), dir("com.example.other", [file(150)]),
+            ])]),
+        ])])], root: "/System/Volumes/Data")
+        try XCTSkipUnless(home == "/Users/" + (home as NSString).lastPathComponent)
+
+        let groups = Advisor.groups(tree: tree)
+        XCTAssertEqual(groups.map(\.id), ["user.caches", "homebrew.cache"])
+        // The remainder excludes Homebrew, so no byte is counted twice.
+        XCTAssertEqual(groups[0].bytes, 350 << 20)
+        XCTAssertEqual(groups[1].bytes, 300 << 20)
+        XCTAssertEqual(groups.reduce(0) { $0 + $1.bytes }, tree.size)
     }
 }

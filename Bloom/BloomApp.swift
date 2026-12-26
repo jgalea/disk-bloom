@@ -2,6 +2,10 @@ import SwiftUI
 
 @main
 struct BloomApp: App {
+    init() {
+        SnapshotRunner.capturePanelIfRequested()
+    }
+
     var body: some Scene {
         // Each window owns its own model, so ⌘N opens an independent scan.
         WindowGroup {

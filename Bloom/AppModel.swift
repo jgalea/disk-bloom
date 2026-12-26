@@ -46,7 +46,7 @@ final class AppModel {
         didSet { scheduleSearch() }
     }
     var searchResults: [FileNode] = []
-    var advice: [(node: FileNode, advice: Advice)] = []
+    var advice: [AdviceGroup] = []
     var staleNodes: [FileNode] = []
     var volumeInsight: VolumeInsight?
     var showInsights = false
@@ -291,7 +291,7 @@ final class AppModel {
     /// are cheap next to the scan itself, so they run eagerly rather than
     /// when the panel opens.
     private func computeInsights(tree: FileNode) {
-        advice = Advisor.advise(tree: tree)
+        advice = Advisor.groups(tree: tree)
         staleNodes = StaleFinder.stale(tree: tree)
         let volume = URL(fileURLWithPath: tree.path)
         Task.detached(priority: .utility) {

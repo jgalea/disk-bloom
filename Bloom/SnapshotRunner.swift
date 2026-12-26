@@ -22,7 +22,8 @@ enum SnapshotRunner {
         }
         try? await Task.sleep(for: .milliseconds(800))
 
-        if let window = NSApp.windows.first(where: { $0.isVisible }),
+        let visible = NSApp.windows.first { $0.isVisible }
+        if let window = visible?.attachedSheet ?? visible,
            let view = window.contentView,
            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: rep)
@@ -31,6 +32,36 @@ enum SnapshotRunner {
             }
         }
         exit(0)
+    }
+
+    /// `Bloom --panelshot <png> --autoscan <dir>` draws the Reclaim panel in an
+    /// offscreen window and exits. SwiftUI opens no window for a process that
+    /// starts in the background, so `--uishot` cannot run without focus.
+    @MainActor
+    static func capturePanelIfRequested() {
+        let args = CommandLine.arguments
+        guard let index = args.firstIndex(of: "--panelshot"), args.count > index + 1 else { return }
+        let output = URL(fileURLWithPath: args[index + 1])
+        Task { @MainActor in
+            let model = AppModel()
+            while model.phase != .ready || model.volumeInsight == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            let view = NSHostingView(rootView: InsightsView(model: model)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            let window = NSWindow(
+                contentRect: NSRect(x: -20_000, y: -20_000, width: 620, height: 600),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.contentView = view
+            window.orderBack(nil)
+            try? await Task.sleep(for: .seconds(2))
+            if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: output)
+            }
+            exit(0)
+        }
     }
 
     /// `Bloom --icon <png>` renders the app icon artwork (a synthetic

@@ -52,57 +52,100 @@ public enum TreeSerializer {
         try handle.write(contentsOf: buffer)
     }
 
-    public static func read(from url: URL) throws -> (root: FileNode, skipped: Int) {
+    /// `foldingBelow` merges anything smaller into its parent's own size, so a
+    /// disk with tens of millions of files loads as a few hundred thousand
+    /// nodes. Totals and modification times are unchanged.
+    public static func read(from url: URL, foldingBelow floor: Int64 = 0) throws -> (root: FileNode, skipped: Int) {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        return try data.withUnsafeBytes { bytes in
+            var reader = Reader(bytes: bytes, floor: floor)
+            let prefix = Array(bytes.prefix(magic.count))
+            if prefix == legacyMagic {
+                reader.hasModified = false
+            } else if prefix != magic {
+                throw SerializerError.unsupportedVersion
+            }
+            guard bytes.count > magic.count + 8 else { throw SerializerError.unsupportedVersion }
+            reader.offset = magic.count
+            let rootPath = try reader.string(length: Int(reader.integer(UInt32.self)))
+            let skipped = Int(try reader.integer(UInt32.self))
+            guard case .node(let root) = try reader.entry(rootPath: rootPath), root.isDirectory else {
+                throw SerializerError.malformed
+            }
+            return (root, skipped)
+        }
+    }
+
+    // MARK: - Reading
+
+    /// Walks the mapped file in place. A whole-disk scan is over a gigabyte
+    /// and tens of millions of entries, so files that will be folded away are
+    /// never turned into strings or nodes.
+    private struct Reader {
+        enum Entry {
+            case node(FileNode)
+            case folded(size: Int64, modified: Int64)
+        }
+
+        let bytes: UnsafeRawBufferPointer
+        let floor: Int64
         var offset = 0
+        var hasModified = true
 
-        let prefix = Array(data.prefix(magic.count))
-        let hasModified: Bool
-        if prefix == magic {
-            hasModified = true
-        } else if prefix == legacyMagic {
-            hasModified = false
-        } else {
-            throw SerializerError.unsupportedVersion
+        init(bytes: UnsafeRawBufferPointer, floor: Int64) {
+            self.bytes = bytes
+            self.floor = floor
         }
-        guard data.count > magic.count + 8 else { throw SerializerError.unsupportedVersion }
-        offset = magic.count
-        let rootPath = try readString(data, &offset, lengthBytes: 4)
-        let skipped = Int(try readInteger(data, &offset, as: UInt32.self))
 
-        let root = try readNode(data, &offset, rootPath: rootPath, hasModified: hasModified)
-        guard root.isDirectory else { throw SerializerError.malformed }
-        return (root, skipped)
+        mutating func integer<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
+            let end = offset + MemoryLayout<T>.size
+            guard end <= bytes.count else { throw SerializerError.malformed }
+            defer { offset = end }
+            return T(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: T.self))
+        }
+
+        mutating func string(length: Int) throws -> String {
+            guard offset + length <= bytes.count else { throw SerializerError.malformed }
+            defer { offset += length }
+            return String(decoding: bytes[offset..<(offset + length)], as: UTF8.self)
+        }
+
+        /// Recursive; tree depth is filesystem depth.
+        mutating func entry(rootPath: String? = nil) throws -> Entry {
+            let isDirectory = try integer(UInt8.self) == 1
+            let nameLength = Int(try integer(UInt16.self))
+            let nameOffset = offset
+            guard offset + nameLength <= bytes.count else { throw SerializerError.malformed }
+            offset += nameLength
+            var modified = hasModified ? Int64(bitPattern: try integer(UInt64.self)) : 0
+
+            var children: [FileNode] = []
+            var ownSize: Int64 = 0
+            if isDirectory {
+                for _ in 0..<(try integer(UInt32.self)) {
+                    switch try entry() {
+                    case .node(let child):
+                        children.append(child)
+                    case .folded(let size, let childModified):
+                        ownSize += size
+                        modified = max(modified, childModified)
+                    }
+                }
+            } else {
+                ownSize = Int64(bitPattern: try integer(UInt64.self))
+            }
+            if rootPath == nil, children.isEmpty, ownSize < floor {
+                return .folded(size: ownSize, modified: modified)
+            }
+            let name = String(decoding: bytes[nameOffset..<(nameOffset + nameLength)], as: UTF8.self)
+            return .node(FileNode(
+                name: name, isDirectory: isDirectory, size: ownSize, modified: modified,
+                children: children, rootPath: rootPath
+            ))
+        }
     }
 
-    // MARK: - Node reading (explicit stack; tree depth is filesystem depth)
-
-    private static func readNode(
-        _ data: Data, _ offset: inout Int, rootPath: String?, hasModified: Bool
-    ) throws -> FileNode {
-        let isDirectory = try readInteger(data, &offset, as: UInt8.self) == 1
-        let name = try readString(data, &offset, lengthBytes: 2)
-        var modified: Int64 = 0
-        if hasModified {
-            modified = Int64(bitPattern: try readInteger(data, &offset, as: UInt64.self))
-        }
-        if !isDirectory {
-            let size = Int64(bitPattern: try readInteger(data, &offset, as: UInt64.self))
-            return FileNode(name: name, isDirectory: false, size: size, modified: modified)
-        }
-        let childCount = Int(try readInteger(data, &offset, as: UInt32.self))
-        var children: [FileNode] = []
-        children.reserveCapacity(childCount)
-        for _ in 0..<childCount {
-            children.append(try readNode(data, &offset, rootPath: nil, hasModified: hasModified))
-        }
-        return FileNode(
-            name: name, isDirectory: true, size: 0, modified: modified,
-            children: children, rootPath: rootPath
-        )
-    }
-
-    // MARK: - Primitives
+    // MARK: - Writing
 
     private static func appendInteger<T: FixedWidthInteger>(_ value: T, to buffer: inout Data) {
         withUnsafeBytes(of: value.littleEndian) { buffer.append(contentsOf: $0) }
@@ -118,29 +161,5 @@ public enum TreeSerializer {
         let bytes = Array(string.utf8)
         appendInteger(UInt32(bytes.count), to: &buffer)
         buffer.append(contentsOf: bytes)
-    }
-
-    private static func readInteger<T: FixedWidthInteger>(_ data: Data, _ offset: inout Int, as type: T.Type) throws -> T {
-        let size = MemoryLayout<T>.size
-        guard offset + size <= data.count else { throw SerializerError.malformed }
-        var value = T.zero
-        withUnsafeMutableBytes(of: &value) { dest in
-            data.copyBytes(to: dest, from: (data.startIndex + offset)..<(data.startIndex + offset + size))
-        }
-        offset += size
-        return T(littleEndian: value)
-    }
-
-    private static func readString(_ data: Data, _ offset: inout Int, lengthBytes: Int) throws -> String {
-        let length: Int
-        if lengthBytes == 2 {
-            length = Int(try readInteger(data, &offset, as: UInt16.self))
-        } else {
-            length = Int(try readInteger(data, &offset, as: UInt32.self))
-        }
-        guard offset + length <= data.count else { throw SerializerError.malformed }
-        let range = (data.startIndex + offset)..<(data.startIndex + offset + length)
-        offset += length
-        return String(decoding: data[range], as: UTF8.self)
     }
 }

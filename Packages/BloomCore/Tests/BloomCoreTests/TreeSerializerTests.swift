@@ -56,4 +56,21 @@ final class TreeSerializerTests: XCTestCase {
         try full.prefix(full.count - 5).write(to: out)
         XCTAssertThrowsError(try TreeSerializer.read(from: out))
     }
+
+    func testFoldingKeepsTotalsAndTimes() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("bloom-fold-\(UUID().uuidString).blm")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let small = (0..<50).map { FileNode(name: "s\($0)", isDirectory: false, size: 1000, modified: 100 + Int64($0)) }
+        let tree = FileNode(name: "root", isDirectory: true, size: 0, children: [
+            FileNode(name: "tiny", isDirectory: true, size: 0, children: small),
+            FileNode(name: "big", isDirectory: false, size: 5_000_000, modified: 7),
+        ], rootPath: "/tmp/fold")
+        try TreeSerializer.write(root: tree, skipped: 0, to: url)
+
+        let folded = try TreeSerializer.read(from: url, foldingBelow: 1 << 20).root
+        XCTAssertEqual(folded.children.map(\.name), ["big"])
+        XCTAssertEqual(folded.size, tree.size)
+        XCTAssertEqual(folded.modified, 149)
+        XCTAssertEqual(try TreeSerializer.read(from: url).root.children.count, 2)
+    }
 }

@@ -16,19 +16,19 @@ struct InsightsView: View {
             Divider()
             if model.hasInsights {
                 List {
-                    if let note = model.volumeInsight?.explanation {
+                    if !spaceNotes.isEmpty {
                         Section("Free space") {
-                            Text(note)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 2)
+                            ForEach(spaceNotes, id: \.self) { note in
+                                Text(note)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.vertical, 2)
+                            }
                         }
                     }
                     if !model.advice.isEmpty {
                         Section("Owned by a tool") {
-                            ForEach(model.advice, id: \.node.id) { entry in
-                                adviceRow(node: entry.node, advice: entry.advice)
-                            }
+                            ForEach(model.advice) { adviceRow($0) }
                         }
                     }
                     if !model.staleNodes.isEmpty {
@@ -45,6 +45,16 @@ struct InsightsView: View {
             }
         }
         .frame(width: 620, height: 600)
+    }
+
+    private var spaceNotes: [String] {
+        guard let insight = model.volumeInsight else { return [] }
+        var notes = [insight.explanation].compactMap { $0 }
+        if let root = model.root, VolumeInsight.isWholeVolume(root.path),
+           let note = insight.cloneNote(scannedBytes: root.size) {
+            notes.append(note)
+        }
+        return notes
     }
 
     private var header: some View {
@@ -77,13 +87,14 @@ struct InsightsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func adviceRow(node: FileNode, advice: Advice) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func adviceRow(_ group: AdviceGroup) -> some View {
+        let advice = group.advice
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text(node.name).font(.body.weight(.medium))
+                Text(title(group)).font(.body.weight(.medium))
                 safetyBadge(advice.safety)
                 Spacer()
-                Text(formatted(node.size))
+                Text(formatted(group.bytes))
                     .font(.body.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -106,9 +117,29 @@ struct InsightsView: View {
                         .font(.caption)
                 }
             }
-            revealButton(node)
+            if group.items.count == 1 {
+                revealButton(group.items[0].node)
+            } else {
+                ForEach(group.items.prefix(3)) { item in
+                    HStack {
+                        Text(item.node.path)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Text(formatted(item.bytes)).monospacedDigit()
+                        revealButton(item.node)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(.vertical, 6)
+    }
+
+    private func title(_ group: AdviceGroup) -> String {
+        let name = group.items.first?.node.name ?? group.advice.owner
+        return group.items.count == 1 ? name : "\(name) in \(group.items.count) places"
     }
 
     private func staleRow(_ node: FileNode) -> some View {

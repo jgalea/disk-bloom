@@ -35,6 +35,12 @@ public struct Exclusions: Sendable, Equatable {
         guard expanded.hasPrefix("/") else { return nil }
         let standardized = (expanded as NSString).standardizingPath
         guard standardized != "/" else { return nil }
+        // A whole-disk scan reaches user files through the Data volume's own
+        // mount point; the same folder must match under either spelling.
+        let dataVolume = "/System/Volumes/Data/"
+        if standardized.hasPrefix(dataVolume) {
+            return "/" + standardized.dropFirst(dataVolume.count)
+        }
         return standardized
     }
 }
